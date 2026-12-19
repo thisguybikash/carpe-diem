@@ -32,12 +32,24 @@ final class OptionsWindowController: NSWindowController {
 	private func finish(save: Bool) {
 		if save { onSave(model.settings.clamped()) }
 		guard let window else { return }
+		// System Settings hosts the sheet in another process, where sheetParent is often nil.
+		// Just hiding the window would leave macOS thinking the sheet is still open, and the
+		// Options button would do nothing the next time. End the sheet session either way.
 		if let parent = window.sheetParent {
 			parent.endSheet(window)
 		} else {
-			window.orderOut(nil)
+			endSheetThroughApp(window)
 		}
+		window.orderOut(nil)
 	}
+}
+
+/// NSApplication.endSheet is deprecated in favor of NSWindow.endSheet, but it's the only call
+/// that closes the sheet when System Settings gives us no parent window. It's called by name
+/// so the deprecation warning doesn't show up in every build.
+@MainActor
+private func endSheetThroughApp(_ window: NSWindow) {
+	_ = NSApplication.shared.perform(NSSelectorFromString("endSheet:"), with: window)
 }
 
 @MainActor

@@ -26,11 +26,8 @@ public final class CarpeDiemView: ScreenSaverView {
 	private var layoutSize: CGSize = .zero
 	private var lastScaled: Double = 0
 
-	private lazy var optionsController = OptionsWindowController(onSave: { [weak self] settings in
-		self?.store.save(settings)
-		DistributedNotificationCenter.default().postNotificationName(CarpeDiem.settingsChanged, object: nil, userInfo: nil, deliverImmediately: true)
-		self?.reloadSettings()
-	})
+	/// Kept alive while its sheet is open. A fresh one is made for every Options click.
+	private var optionsController: OptionsWindowController?
 
 	/// Length of the rolling animation for a digit, in seconds.
 	private static let rollDuration = 0.22
@@ -122,8 +119,15 @@ public final class CarpeDiemView: ScreenSaverView {
 	public override var hasConfigureSheet: Bool { true }
 
 	public override var configureSheet: NSWindow? {
-		optionsController.load(settings)
-		return optionsController.window
+		// A new window each time: macOS can refuse to show a sheet window it showed before.
+		let controller = OptionsWindowController(onSave: { [weak self] settings in
+			self?.store.save(settings)
+			DistributedNotificationCenter.default().postNotificationName(CarpeDiem.settingsChanged, object: nil, userInfo: nil, deliverImmediately: true)
+			self?.reloadSettings()
+		})
+		controller.load(settings)
+		optionsController = controller
+		return controller.window
 	}
 
 	// MARK: - Rendering lifecycle
@@ -147,7 +151,18 @@ public final class CarpeDiemView: ScreenSaverView {
 		renderer.container.removeAllAnimations()
 	}
 
+	/// True while the view is in a window that's shown.
+	var isOnScreen: Bool {
+		guard let window else { return false }
+		return window.isVisible
+	}
+
 	@objc private func step(_ link: CADisplayLink) {
+		// An orphaned view (macOS dropped its window without stopping it) stops itself.
+		guard window != nil else {
+			stopRendering()
+			return
+		}
 		let start = CACurrentMediaTime()
 		// Show the value for the moment this frame reaches the screen.
 		let now = Date(timeIntervalSinceNow: link.targetTimestamp - start)

@@ -37,9 +37,12 @@ enum Power {
 /// Works around `legacyScreenSaver` behavior on macOS 14 and later.
 ///
 /// macOS often keeps the host process alive after the screen saver is dismissed and creates
-/// new views on the next run without tearing down the old ones, which keep animating. We
-/// stop every view when the system says the screen saver is stopping, stop orphaned views
-/// when a new one starts and, as a last resort, quit the host once nothing is left to show.
+/// new views on the next run without tearing down the old ones, which keep animating. We stop
+/// views that have lost their window when a new one starts, and any view that is no longer on
+/// screen shortly after the system says the screen saver is stopping.
+///
+/// We never quit the host process. The same process can also be serving System Settings
+/// (the thumbnail and the Options sheet), and quitting it breaks the Options button.
 @MainActor
 enum Lifecycle {
 	private final class WeakView {
@@ -49,13 +52,12 @@ enum Lifecycle {
 
 	private static var views: [WeakView] = []
 	private static var observing = false
-	private static var generation = 0
 
 	static func didStart(_ view: CarpeDiemView) {
 		installObserver()
-		generation += 1
 		views.removeAll { $0.view == nil || $0.view === view }
-		for other in views.compactMap(\.view) where !other.isPreview && other.window == nil {
+		// Only views macOS has already detached. Windows on other displays may still be opening.
+		for other in views.compactMap(\.view) where other.window == nil {
 			other.stopRendering()
 		}
 		views.append(WeakView(view))
@@ -71,24 +73,20 @@ enum Lifecycle {
 		DistributedNotificationCenter.default().addObserver(
 			forName: .init("com.apple.screensaver.willstop"), object: nil, queue: .main
 		) { _ in
-			MainActor.assumeIsolated { screenSaverWillStop() }
+			// Give macOS a moment to close the full-screen windows, then stop whatever
+			// is no longer visible. Views still on screen (like the System Settings
+			// thumbnail) keep running.
+			DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+				MainActor.assumeIsolated { stopOffscreenViews() }
+			}
 		}
 	}
 
-	private static func screenSaverWillStop() {
-		let live = views.compactMap(\.view)
-		for view in live where !view.isPreview { view.stopRendering() }
-
-		let isHost = Bundle.main.bundleIdentifier?.hasPrefix("com.apple.ScreenSaver.Engine.legacyScreenSaver") ?? false
-		guard isHost, !live.contains(where: \.isPreview) else { return }
-		let stoppedGeneration = generation
-		DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-			MainActor.assumeIsolated {
-				// Only quit if the screen saver didn't start again meanwhile.
-				let stillIdle = generation == stoppedGeneration && !views.contains { $0.view?.isPreview == true }
-				if stillIdle { exit(0) }
-			}
+	private static func stopOffscreenViews() {
+		for view in views.compactMap(\.view) where !view.isOnScreen {
+			view.stopRendering()
 		}
+		views.removeAll { $0.view == nil }
 	}
 }
 
