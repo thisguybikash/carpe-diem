@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+build/
+*.zip
+SHA256SUMS.txt
+.DS_Store
